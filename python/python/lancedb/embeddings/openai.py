@@ -164,6 +164,11 @@ class OpenAIEmbeddings(TextEmbeddingFunction):
                         f"OpenAI returned a missing embedding at index {index}"
                     )
                 embeddings[row_index] = item.embedding
+            if len(embeddings) < len(texts_batch):
+                raise ValueError(
+                    "OpenAI returned fewer embeddings than inputs "
+                    f"(received {len(embeddings)}, expected {len(texts_batch)})"
+                )
             return embeddings
 
         def embed_or_split(texts_batch, indices_batch):
