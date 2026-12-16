@@ -7,8 +7,40 @@ import {
   fromRecordBatchToBuffer,
   fromTableToBuffer,
 } from "../arrow";
+import { bindErrorTranslator, materializeLanceError } from "../errors";
 import { RrfReranker as NativeRRFReranker } from "../native";
 import { sanitizeTable } from "../sanitize";
+
+const OBJECT_CTOR_STRING = Function.prototype.toString.call(Object);
+
+function isPlainObject(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto === null || proto === Object.prototype) {
+    return true;
+  }
+  if (Object.getPrototypeOf(proto) !== null) {
+    return false;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(proto, "constructor");
+  const ctor =
+    descriptor && "value" in descriptor ? descriptor.value : undefined;
+  return (
+    typeof ctor === "function" &&
+    ctor.prototype === proto &&
+    Function.prototype.toString.call(ctor) === OBJECT_CTOR_STRING
+  );
+}
+
+async function decodeRecordBatch(buffer: Buffer): Promise<RecordBatch> {
+  const recordBatch = await fromBufferToRecordBatch(buffer);
+  if (recordBatch === null) {
+    throw new Error("Expected an Arrow record batch from the RRF reranker");
+  }
+  return recordBatch;
+}
 
 /**
  * Reranks the results using the Reciprocal Rank Fusion (RRF) algorithm.
@@ -20,7 +52,7 @@ export class RRFReranker {
 
   /** @ignore */
   constructor(inner: NativeRRFReranker) {
-    this.inner = inner;
+    this.inner = bindErrorTranslator(inner);
   }
 
   /**
@@ -33,9 +65,13 @@ export class RRFReranker {
    * @throws If `k` is not greater than 0 or is not finite as a 32-bit float.
    */
   public static async create(k: number = 60) {
-    return new RRFReranker(
-      await NativeRRFReranker.tryNew(new Float32Array([k])),
-    );
+    try {
+      return new RRFReranker(
+        await NativeRRFReranker.tryNew(new Float32Array([k])),
+      );
+    } catch (error) {
+      throw materializeLanceError(error);
+    }
   }
 
   /** Score vector search results by their one-based rank. */
@@ -47,11 +83,7 @@ export class RRFReranker {
       query,
       await fromRecordBatchToBuffer(results),
     );
-    const recordBatch = await fromBufferToRecordBatch(buffer);
-    if (recordBatch === null) {
-      throw new Error("Expected an Arrow record batch from the RRF reranker");
-    }
-    return recordBatch;
+    return decodeRecordBatch(buffer);
   }
 
   /**
@@ -80,6 +112,10 @@ export class RRFReranker {
     results: readonly (Table | RecordBatch)[],
     options: { deduplicate?: boolean } = {},
   ): Promise<RecordBatch> {
+    if (options !== undefined && !isPlainObject(options)) {
+      throw new TypeError("rerankMultivector options must be an object");
+    }
+    const deduplicate = options?.deduplicate ?? true;
     const buffers = await Promise.all(
       results.map((result) => {
         // Materialize Arrow view columns the same way for both input shapes.
@@ -90,15 +126,8 @@ export class RRFReranker {
         return fromTableToBuffer(sanitizeTable(table));
       }),
     );
-    const buffer = await this.inner.rerankMultivector(
-      buffers,
-      options.deduplicate ?? true,
-    );
-    const recordBatch = await fromBufferToRecordBatch(buffer);
-    if (recordBatch === null) {
-      throw new Error("Expected an Arrow record batch from the RRF reranker");
-    }
-    return recordBatch;
+    const buffer = await this.inner.rerankMultivector(buffers, deduplicate);
+    return decodeRecordBatch(buffer);
   }
 
   /** Score full-text search results by their one-based rank. */
@@ -107,11 +136,7 @@ export class RRFReranker {
       query,
       await fromRecordBatchToBuffer(results),
     );
-    const recordBatch = await fromBufferToRecordBatch(buffer);
-    if (recordBatch === null) {
-      throw new Error("Expected an Arrow record batch from the RRF reranker");
-    }
-    return recordBatch;
+    return decodeRecordBatch(buffer);
   }
 
   async rerankHybrid(
@@ -124,8 +149,6 @@ export class RRFReranker {
       await fromRecordBatchToBuffer(vecResults),
       await fromRecordBatchToBuffer(ftsResults),
     );
-    const recordBatch = await fromBufferToRecordBatch(buffer);
-
-    return recordBatch as RecordBatch;
+    return decodeRecordBatch(buffer);
   }
 }
