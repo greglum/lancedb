@@ -192,6 +192,10 @@ class TypeSafeReranker(Reranker):
             documents[start : start + self.batch_size]
             for start in range(0, len(documents), self.batch_size)
         ]
+        # Initialize the cached properties before workers can access them.
+        if batches:
+            _ = self._client
+            _ = self._question
         # Rerankers are also called synchronously from inside the async query
         # APIs, so the requests run on threads rather than on an event loop.
         with ThreadPoolExecutor(max_workers=self.max_concurrency) as pool:
@@ -223,12 +227,12 @@ class TypeSafeReranker(Reranker):
 
     def rerank_vector(self, query: str, vector_results: pa.Table):
         vector_results = self._rerank(vector_results, query)
-        if self.score == "relevance":
+        if self.score == "relevance" and "_distance" in vector_results.column_names:
             vector_results = vector_results.drop_columns(["_distance"])
         return vector_results
 
     def rerank_fts(self, query: str, fts_results: pa.Table):
         fts_results = self._rerank(fts_results, query)
-        if self.score == "relevance":
+        if self.score == "relevance" and "_score" in fts_results.column_names:
             fts_results = fts_results.drop_columns(["_score"])
         return fts_results

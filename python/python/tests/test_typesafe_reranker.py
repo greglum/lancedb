@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright The LanceDB Authors
 
 import json
-from threading import Barrier, Event, Lock
+from threading import Barrier, Event, Lock, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,7 +10,7 @@ import lancedb
 import pyarrow as pa
 import pytest
 from lancedb.index import FTS
-from lancedb.rerankers import TypeSafeReranker
+from lancedb.rerankers import TypeSafeReranker, typesafe
 
 
 def response(questions, probability=0.5):
@@ -34,6 +34,68 @@ def fake_reranker(**kwargs):
     reranker._client = Mock()
     reranker._client.system_one.side_effect = lambda **kw: response(kw["questions"])
     return reranker
+
+
+@pytest.mark.parametrize(
+    "method, score_column, preserved_column",
+    [("vector", "_distance", "_score"), ("fts", "_score", "_distance")],
+)
+@pytest.mark.parametrize("return_score", ["relevance", "all"])
+def test_single_search_score_columns(
+    method, score_column, preserved_column, return_score
+):
+    reranker = fake_reranker(return_score=return_score)
+    rerank = getattr(reranker, f"rerank_{method}")
+    with_score = (
+        vector_results(["document"])
+        .rename_columns(["text", "_rowid", score_column])
+        .append_column(preserved_column, pa.array([9.0], type=pa.float32()))
+    )
+    without_score = with_score.drop_columns([score_column])
+    result = rerank("query", without_score)
+    assert result.column_names == [
+        "text",
+        "_rowid",
+        preserved_column,
+        "_relevance_score",
+    ]
+    assert result[preserved_column].to_pylist() == [9.0]
+    assert result["_relevance_score"].to_pylist() == [0.5]
+
+    expected = with_score if return_score == "all" else without_score
+    assert rerank("query", with_score) == expected.append_column(
+        "_relevance_score", pa.array([0.5], type=pa.float32())
+    )
+
+
+@pytest.mark.parametrize("docs", [["one", "two"], [None, None], []])
+def test_client_initialization_thread(monkeypatch, docs):
+    calling_thread = get_ident()
+    factory_threads = []
+    request_threads = []
+
+    def system_one(**kwargs):
+        request_threads.append(get_ident())
+        return response(kwargs["questions"])
+
+    def create_client(**kwargs):
+        factory_threads.append(get_ident())
+        return SimpleNamespace(system_one=system_one)
+
+    sdk = SimpleNamespace(TypeSafeClient=create_client)
+    monkeypatch.setattr(typesafe, "attempt_import_or_raise", lambda *_: sdk)
+    reranker = TypeSafeReranker(batch_size=1, max_concurrency=2)
+    result = reranker._rerank(vector_results(docs), "query")
+    if docs == ["one", "two"]:
+        assert factory_threads == [calling_thread]
+        assert len(request_threads) == 2
+        assert calling_thread not in request_threads
+        assert result["_relevance_score"].to_pylist() == [0.5, 0.5]
+    else:
+        assert factory_threads == request_threads == []
+        assert "_client" not in vars(reranker)
+        assert "_question" not in vars(reranker)
+        assert result["_relevance_score"].to_pylist() == [0.0] * len(docs)
 
 
 @pytest.mark.parametrize(
