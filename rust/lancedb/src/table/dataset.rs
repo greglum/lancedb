@@ -232,6 +232,34 @@ impl DatasetConsistencyWrapper {
         }
     }
 
+    /// Store the dataset that a commit by this handle just returned.
+    ///
+    /// Behaves like [`update()`](Self::update), except that under eventual
+    /// consistency the commit becomes the cached view, so the next read does
+    /// not look up the latest version again. That restarts the read
+    /// consistency interval. `base` is the dataset the write started from.
+    /// The commit is cached only if the handle still holds `base`; after any
+    /// other update or checkout in the meantime the cache is cleared instead.
+    pub fn update_committed(&self, dataset: Dataset, base: &Arc<Dataset>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.pinned_version.is_some() || dataset.manifest().branch != state.tracking_branch {
+            return;
+        }
+        let unchanged = Arc::ptr_eq(&state.dataset, base);
+        let stored = dataset.manifest().version >= state.dataset.manifest().version;
+        if stored {
+            state.dataset = Arc::new(dataset);
+        }
+        if let ConsistencyMode::Eventual(bg_cache) = &self.consistency {
+            // Seed under the state lock so concurrent writes seed in order.
+            if unchanged && stored {
+                bg_cache.seed(state.dataset.clone());
+            } else {
+                bg_cache.invalidate();
+            }
+        }
+    }
+
     /// Checkout a branch and track its HEAD for new versions.
     pub async fn as_branch(&self, branch: impl Into<String>) -> Result<()> {
         let branch = branch.into();
@@ -801,6 +829,132 @@ mod tests {
         // and the mutex state was updated)
         let v = wrapper.get().await.unwrap().version().version;
         assert_eq!(v, 2);
+    }
+
+    #[tokio::test]
+    async fn test_eventual_consistency_committed_update_seeds_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = dir.path().to_str().unwrap();
+        let ds_v1 = create_test_dataset(uri).await;
+        let wrapper = DatasetConsistencyWrapper::new_latest(ds_v1, Some(Duration::from_secs(60)));
+        clock::pin();
+
+        let base = wrapper.get().await.unwrap();
+        let ds_v2 = append_to_dataset(uri).await;
+        wrapper.update_committed(ds_v2, &base);
+        // The commit is visible at once, and restarts the interval.
+        assert_eq!(wrapper.get().await.unwrap().version().version, 2);
+
+        // Another writer's commit is seen only once the interval lapses.
+        append_to_dataset(uri).await;
+        assert_eq!(wrapper.get().await.unwrap().version().version, 2);
+        clock::advance_by(Duration::from_secs(61));
+        assert_eq!(wrapper.get().await.unwrap().version().version, 3);
+    }
+
+    /// A dataset checked out by version may not be the latest, so a plain
+    /// update must not become the cached view.
+    #[tokio::test]
+    async fn test_eventual_consistency_update_with_older_checkout_is_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = dir.path().to_str().unwrap();
+        let ds_v1 = create_test_dataset(uri).await;
+        let wrapper = DatasetConsistencyWrapper::new_latest(ds_v1, Some(Duration::from_secs(60)));
+
+        append_to_dataset(uri).await;
+        let ds_v3 = append_to_dataset(uri).await;
+        // Like staged write recovery: v2 is newer than the handle, but not latest.
+        wrapper.update(ds_v3.checkout_version(2).await.unwrap());
+
+        assert_eq!(wrapper.get().await.unwrap().version().version, 3);
+    }
+
+    /// An add commits v2 and pauses. Meanwhile the handle writes v3 and checks
+    /// out v1. The add must not move the pinned handle or cache v2.
+    #[tokio::test]
+    async fn test_committed_update_after_concurrent_write_and_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = dir.path().to_str().unwrap();
+        let ds_v1 = create_test_dataset(uri).await;
+        let wrapper = DatasetConsistencyWrapper::new_latest(ds_v1, Some(Duration::from_secs(60)));
+
+        let base = wrapper.get().await.unwrap();
+        let ds_v2 = append_to_dataset(uri).await;
+        let other = wrapper.clone();
+        other.update(append_to_dataset(uri).await);
+        other.as_time_travel(1u64).await.unwrap();
+
+        wrapper.update_committed(ds_v2, &base);
+        assert_eq!(wrapper.time_travel_version(), Some(1));
+        assert_eq!(wrapper.get().await.unwrap().version().version, 1);
+        other.as_latest().await.unwrap();
+        assert_eq!(wrapper.get().await.unwrap().version().version, 3);
+    }
+
+    /// An add commits v2 and pauses. Meanwhile a write of v3 lands while the
+    /// handle is pinned (its update is dropped), and a return to latest adopts
+    /// v2, loaded before v3 landed. The add must not cache v2 and hide v3.
+    #[tokio::test]
+    async fn test_committed_update_after_stale_return_to_latest_is_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = dir.path().to_str().unwrap();
+        let ds_v1 = create_test_dataset(uri).await;
+        let wrapper = DatasetConsistencyWrapper::new_latest(ds_v1, Some(Duration::from_secs(60)));
+
+        let base = wrapper.get().await.unwrap();
+        let ds_v2 = append_to_dataset(uri).await;
+        wrapper.as_time_travel(1u64).await.unwrap();
+        let ds_v3 = append_to_dataset(uri).await;
+        let loaded_before_v3 = ds_v3.checkout_version(2).await.unwrap();
+        wrapper.update(ds_v3);
+        assert_eq!(wrapper.time_travel_version(), Some(1));
+        // What as_latest does with a lookup that finished before v3 landed.
+        {
+            let mut state = wrapper.state.lock().unwrap();
+            state.dataset = Arc::new(loaded_before_v3);
+            state.pinned_version = None;
+        }
+        if let ConsistencyMode::Eventual(bg_cache) = &wrapper.consistency {
+            bg_cache.invalidate();
+        }
+
+        wrapper.update_committed(ds_v2, &base);
+        assert_eq!(wrapper.get().await.unwrap().version().version, 3);
+    }
+
+    /// A write already holds the newest version, so with eventual consistency
+    /// the next read must not look for a newer one.
+    #[tokio::test]
+    async fn test_iops_read_after_add_eventual_consistency() {
+        let db = connect("memory://")
+            .read_consistency_interval(Duration::from_secs(60))
+            .execute()
+            .await
+            .unwrap();
+        let io_stats = IOTracker::default();
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
+        let table = db
+            .create_empty_table("test", schema.clone())
+            .write_options(WriteOptions {
+                lance_write_params: Some(WriteParams {
+                    store_params: Some(ObjectStoreParams {
+                        object_store_wrapper: Some(Arc::new(io_stats.clone())),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            })
+            .execute()
+            .await
+            .unwrap();
+
+        let batch =
+            RecordBatch::try_new(schema, vec![Arc::new(Int32Array::from(vec![1, 2, 3]))]).unwrap();
+        table.add(batch).execute().await.unwrap();
+        io_stats.incremental_stats();
+        assert_eq!(table.count_rows(None).await.unwrap(), 3);
+        let stats = io_stats.incremental_stats();
+        assert_io_eq!(stats, read_iops, 0);
     }
 
     #[tokio::test]

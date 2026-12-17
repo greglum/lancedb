@@ -310,6 +310,7 @@ impl InsertExec {
                 // the handle can stay stale ("committed but invisible") until
                 // the next successful write or a re-open.
                 let commit_dataset = dataset.clone();
+                let commit_base = dataset.clone();
                 let commit_wrapper = ds_wrapper.clone();
                 #[cfg(feature = "test-fixtures")]
                 let commit_uri = commit_dataset.uri().to_string();
@@ -326,7 +327,7 @@ impl InsertExec {
                     if let Some(receipt) = committed_version {
                         let _ = receipt.set(new_dataset.manifest().version);
                     }
-                    commit_wrapper.update(new_dataset);
+                    commit_wrapper.update_committed(new_dataset, &commit_base);
                     #[cfg(feature = "test-fixtures")]
                     commit_hook::after_commit(&commit_uri).await;
                     Ok::<(), lance::Error>(())
