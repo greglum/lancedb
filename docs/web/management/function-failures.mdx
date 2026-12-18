@@ -222,14 +222,20 @@ outcome with support using the job ID before resuming or starting a new job.
 
 If the latest attempt failed and you can safely repeat unfinished calls,
 open the same table on the branch where the refresh failed. Pass that
-attempt's job ID to `resume_refresh` and wait for the returned job.
-This requires a Python or Rust SDK with `resume_refresh` and a deployment
-that supports `POST /v1/table/{id}/resume_refresh`. The `workflow_version`
-from `function_errors` covers row errors only.
+attempt's job ID to `resume_refresh` (`resumeRefresh` in TypeScript) and
+wait for the returned job. This requires a Python, TypeScript or Rust SDK
+with this method and a deployment that supports
+`POST /v1/table/{id}/resume_refresh`. The `workflow_version` from
+`function_errors` covers row errors only.
 
 ```python
 resumed = table.resume_refresh(failed_job_id)
 result = resumed.wait()
+```
+
+```typescript
+const resumed = await table.resumeRefresh(failedJobId);
+const { rowsAssigned } = await resumed.wait();
 ```
 
 ```rust
