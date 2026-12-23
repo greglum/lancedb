@@ -751,6 +751,33 @@ mod test {
     }
 
     #[test]
+    fn test_normalize_scores_with_tie_value_close_scores() {
+        for (input, expected) in [
+            // The gap keeps its size, but starts from the tie value.
+            (
+                vec![Some(5.0), None, Some(4.99995)],
+                vec![Some(1.0), None, Some(1.0 - (5.0 - 4.99995) / 5.0)],
+            ),
+            (
+                vec![Some(-5.0), Some(-4.99995)],
+                vec![Some(1.0 - (5.0 - 4.99995) / 5.0), Some(1.0)],
+            ),
+            // These gaps already fill the whole range.
+            (vec![Some(-2e-8), Some(1e-8)], vec![Some(0.0), Some(1.0)]),
+            (vec![Some(1.0), Some(1.5)], vec![Some(0.0), Some(1.0)]),
+        ] {
+            let batch = RecordBatch::try_from_iter([(
+                "score",
+                Arc::new(Float32Array::from(input.clone())) as ArrayRef,
+            )])
+            .unwrap();
+            let result = normalize_scores_with_tie(batch, "score", None, 1.0).unwrap();
+            let scores: Float32Array = downcast_array(result.column(0));
+            assert_eq!(scores.iter().collect::<Vec<_>>(), expected, "{input:?}");
+        }
+    }
+
+    #[test]
     fn concat_query_pages_rejects_pages_with_different_columns() {
         // A custom reranker can return the vector leg for one query vector and
         // the full-text leg for another.
