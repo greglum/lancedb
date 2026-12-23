@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The LanceDB Authors
 
+mod commit;
 mod lsm;
 
-use std::sync::Arc;
-
-use futures::FutureExt;
-use lance::dataset::DeleteBuilder;
 use lance::dataset::mem_wal::DatasetMemWalExt;
 use serde::{Deserialize, Serialize};
 
+use self::commit::{DeleteFilter, delete_rows};
 use super::{NativeTable, Predicate};
 use crate::Result;
 
@@ -43,35 +41,13 @@ pub(crate) async fn execute_delete(
         return lsm::execute_lsm_delete(table, &dataset, details, predicate).await;
     }
 
-    match predicate {
-        Predicate::String(s) => {
-            let predicate = crate::expr::canonicalize_sql_predicate(s)?;
-            let mut dataset = (*dataset).clone();
-            let delete_result = dataset.delete(&predicate).boxed().await?;
-            let num_deleted_rows = delete_result.num_deleted_rows;
-            let version = dataset.version().version;
-            table.dataset.update(dataset);
-            Ok(DeleteResult {
-                num_deleted_rows,
-                version,
-            })
-        }
+    let filter = match predicate {
+        Predicate::String(s) => DeleteFilter::Sql(crate::expr::canonicalize_sql_predicate(s)?),
         Predicate::Expr(expr) => {
-            let expr = crate::expr::resolve_filter_expr(expr, dataset.schema())?;
-            let delete_result = DeleteBuilder::from_expr(Arc::clone(&dataset), expr)
-                .execute()
-                .await?;
-            let num_deleted_rows = delete_result.num_deleted_rows;
-            let version = delete_result.new_dataset.version().version;
-            table.dataset.update(
-                Arc::try_unwrap(delete_result.new_dataset).unwrap_or_else(|arc| (*arc).clone()),
-            );
-            Ok(DeleteResult {
-                num_deleted_rows,
-                version,
-            })
+            DeleteFilter::Expr(crate::expr::resolve_filter_expr(expr, dataset.schema())?)
         }
-    }
+    };
+    delete_rows(&table.dataset, dataset, filter).await
 }
 
 #[cfg(test)]

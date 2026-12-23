@@ -703,58 +703,66 @@ async fn execute_refresh_column_with_source(
     if replacements.is_empty() {
         // Nothing to fill; the stamp may still have something to record -- a
         // column not yet enrolled, or fragments a compaction carried.
-        let mut latest = (*dataset).clone();
-        let mut stamped = None;
-        for (member, fill) in fills {
-            stamped = record(&mut latest, &dataset, &member, fill)
-                .await
-                .or(stamped);
-        }
-        if stamped.is_some() {
-            table.dataset.update(latest);
-        }
-        return Ok(RefreshExecution {
-            result: RefreshColumnResult {
-                rows_filled: 0,
-                version: stamped.unwrap_or(source_version),
-            },
-            source_version,
-            published_version: stamped,
-        });
+        return table
+            .dataset
+            .commit_and_update(async move {
+                let mut latest = (*dataset).clone();
+                let mut stamped = None;
+                for (member, fill) in fills {
+                    stamped = record(&mut latest, &dataset, &member, fill)
+                        .await
+                        .or(stamped);
+                }
+                let execution = RefreshExecution {
+                    result: RefreshColumnResult {
+                        rows_filled: 0,
+                        version: stamped.unwrap_or(source_version),
+                    },
+                    source_version,
+                    published_version: stamped,
+                };
+                Ok::<_, Error>((latest, execution))
+            })
+            .await;
     }
 
     // The dataset's own session, so registrations and caches survive the
     // commit being installed on the handle.
     let session = dataset.session();
-    let mut new_dataset = Dataset::commit(
-        WriteDestination::Dataset(dataset.clone()),
-        Operation::DataReplacement {
-            replacements,
-            data_change: true,
-        },
-        Some(source_version),
-        None,
-        None,
-        session,
-        false,
-    )
-    .await?;
+    table
+        .dataset
+        .commit_and_update(async move {
+            let mut new_dataset = Dataset::commit(
+                WriteDestination::Dataset(dataset.clone()),
+                Operation::DataReplacement {
+                    replacements,
+                    data_change: true,
+                },
+                Some(source_version),
+                None,
+                None,
+                session,
+                false,
+            )
+            .await?;
 
-    let mut version = new_dataset.version().version;
-    for (member, fill) in fills {
-        if let Some(stamped) = record(&mut new_dataset, &dataset, &member, fill).await {
-            version = stamped;
-        }
-    }
-    table.dataset.update(new_dataset);
-    Ok(RefreshExecution {
-        result: RefreshColumnResult {
-            rows_filled,
-            version,
-        },
-        source_version,
-        published_version: Some(version),
-    })
+            let mut version = new_dataset.version().version;
+            for (member, fill) in fills {
+                if let Some(stamped) = record(&mut new_dataset, &dataset, &member, fill).await {
+                    version = stamped;
+                }
+            }
+            let execution = RefreshExecution {
+                result: RefreshColumnResult {
+                    rows_filled,
+                    version,
+                },
+                source_version,
+                published_version: Some(version),
+            };
+            Ok::<_, Error>((new_dataset, execution))
+        })
+        .await
 }
 
 /// One computed column's share of a refresh: the files it writes, read from

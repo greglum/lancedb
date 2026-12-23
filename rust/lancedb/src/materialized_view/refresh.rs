@@ -27,10 +27,12 @@ use lance::dataset::write::merge_insert::inserted_rows::{
 use lance::dataset::{CommitBuilder, InsertBuilder, WriteDestination, WriteMode, WriteParams};
 use lance_datafusion::planner::Planner;
 use serde::{Deserialize, Serialize};
+use tokio::sync::OwnedMutexGuard;
 
 use super::{MaterializedViewDefinition, StoredDefinition};
 use crate::database::OpenTableRequest;
 use crate::table::computed_columns::{computed_column_from_field, ensure_declarations_are_planned};
+use crate::table::dataset::DatasetConsistencyWrapper;
 use crate::table::{NativeTableExt, Table};
 use crate::{Error, Result};
 
@@ -81,7 +83,7 @@ pub(crate) async fn execute_refresh(
     })?;
     native.dataset.ensure_mutable()?;
     let lock = refresh_lock(native.dataset.get().await?.uri());
-    let _guard = lock.lock().await;
+    let guard = lock.lock_owned().await;
     native.dataset.reload().await?;
     let view_ds = native.dataset.get().await?.as_ref().clone();
     ensure_no_mem_wal(&view_ds, "materialized view", view.name()).await?;
@@ -181,9 +183,7 @@ pub(crate) async fn execute_refresh(
         rows_written.clone(),
     )
     .await?;
-    let committed = replace_fragments(view_ds, stream).await?;
-    let version = committed.version().version;
-    native.dataset.update(committed);
+    let version = replace_fragments(&native.dataset, guard, view_ds, stream).await?;
     Ok(RefreshMaterializedViewResult {
         mode: Some(RefreshMode::Rebuild),
         rows_written: Some(rows_written.load(Ordering::Relaxed)),
@@ -203,7 +203,7 @@ pub async fn replace_materialized_view_fragments(
     })?;
     native.dataset.ensure_mutable()?;
     let lock = refresh_lock(native.dataset.get().await?.uri());
-    let _guard = lock.lock().await;
+    let guard = lock.lock_owned().await;
     native.dataset.reload().await?;
     let dataset = native.dataset.get().await?.as_ref().clone();
     if super::read_definition_sql(&dataset.schema().metadata)?.is_none() {
@@ -211,13 +211,17 @@ pub async fn replace_materialized_view_fragments(
             name: view.name().to_string(),
         });
     }
-    let committed = replace_fragments(dataset, stream).await?;
-    let version = committed.version().version;
-    native.dataset.update(committed);
-    Ok(version)
+    replace_fragments(&native.dataset, guard, dataset, stream).await
 }
 
-async fn replace_fragments(dataset: Dataset, stream: SendableRecordBatchStream) -> Result<Dataset> {
+/// Replace every fragment of `dataset` with `stream`, store the new version on
+/// `handle`, and return it. `guard` is the view's [`refresh_lock`].
+async fn replace_fragments(
+    handle: &DatasetConsistencyWrapper,
+    guard: OwnedMutexGuard<()>,
+    dataset: Dataset,
+    stream: SendableRecordBatchStream,
+) -> Result<u64> {
     let dataset = Arc::new(dataset);
     let read_version = dataset.version().version;
     let removed_fragment_ids = dataset
@@ -241,34 +245,42 @@ async fn replace_fragments(dataset: Dataset, stream: SendableRecordBatchStream) 
         });
     };
     let inserted_rows_filter = refresh_conflict_filter(&dataset)?;
-    let committed = CommitBuilder::new(WriteDestination::Dataset(dataset))
-        .execute(Transaction::new(
-            read_version,
-            Operation::Update {
-                removed_fragment_ids,
-                updated_fragments: Vec::new(),
-                new_fragments,
-                fields_modified: Vec::new(),
-                compacted_sstables: Vec::new(),
-                fields_for_preserving_frag_bitmap: Vec::new(),
-                update_mode: None,
-                inserted_rows_filter: Some(inserted_rows_filter),
-                updated_fragment_offsets: None,
-                mem_wal_dir_id: None,
-            },
-            None,
-        ))
-        .await?;
-    if committed.version().version != read_version + 1 {
-        return Err(Error::Runtime {
-            message: format!(
-                "a concurrent commit raced this refresh (view version {}, expected {})",
-                committed.version().version,
-                read_version + 1
-            ),
-        });
-    }
-    Ok(committed)
+    let transaction = Transaction::new(
+        read_version,
+        Operation::Update {
+            removed_fragment_ids,
+            updated_fragments: Vec::new(),
+            new_fragments,
+            fields_modified: Vec::new(),
+            compacted_sstables: Vec::new(),
+            fields_for_preserving_frag_bitmap: Vec::new(),
+            update_mode: None,
+            inserted_rows_filter: Some(inserted_rows_filter),
+            updated_fragment_offsets: None,
+            mem_wal_dir_id: None,
+        },
+        None,
+    );
+    handle
+        .commit_and_update(async move {
+            // The commit can outlive this refresh, and the next one must still
+            // wait for it.
+            let _guard = guard;
+            let committed = CommitBuilder::new(WriteDestination::Dataset(dataset))
+                .execute(transaction)
+                .await?;
+            let version = committed.version().version;
+            if version != read_version + 1 {
+                return Err(Error::Runtime {
+                    message: format!(
+                        "a concurrent commit raced this refresh (view version {version}, expected {})",
+                        read_version + 1
+                    ),
+                });
+            }
+            Ok::<_, Error>((committed, version))
+        })
+        .await
 }
 
 const REFRESH_TOKEN_ID: u64 = u64::MAX;

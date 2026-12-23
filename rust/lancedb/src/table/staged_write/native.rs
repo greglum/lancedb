@@ -200,8 +200,16 @@ impl NativeStagedWrite {
             // Lance strict overwrite attempts exactly base_version + 1.
             builder = builder.with_max_retries(0);
         }
-        let committed = match builder.execute(transaction).await {
-            Ok(committed) => committed,
+        let committed = table
+            .dataset
+            .commit_and_update(async move {
+                let committed = builder.execute(transaction).await?;
+                let version = committed.manifest().version;
+                Ok::<_, lance::Error>((committed, version))
+            })
+            .await;
+        let version = match committed {
+            Ok(version) => version,
             Err(error) => {
                 // Before forwarding, we know the manifest was never submitted.
                 // Once forwarded, only Lance's verified conflict errors permit
@@ -222,8 +230,6 @@ impl NativeStagedWrite {
                 });
             }
         };
-        let version = committed.manifest().version;
-        table.dataset.update(committed);
         table.bump_freshness();
         Ok(self.finish_commit(version, claim).await)
     }

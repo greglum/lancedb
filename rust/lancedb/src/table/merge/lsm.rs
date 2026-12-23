@@ -146,44 +146,49 @@ pub(crate) async fn enable_rte(table: &NativeTable, spec: RTEWriteSpec) -> Resul
                 .into(),
         });
     }
-    let mut builder = dataset
-        .initialize_mem_wal()
-        .mem_index_registry(table.mem_index_registry());
-    let writer_config_defaults = match spec {
-        RTEWriteSpec::Bucket {
-            column,
-            num_buckets,
-            writer_config_defaults,
-            ..
-        } => {
-            builder = builder.bucket_sharding(column, num_buckets);
-            writer_config_defaults
-        }
-        RTEWriteSpec::Identity {
-            column,
-            writer_config_defaults,
-            ..
-        } => {
-            builder = builder.identity_sharding(column);
-            writer_config_defaults
-        }
-        RTEWriteSpec::Unsharded {
-            writer_config_defaults,
-            ..
-        } => {
-            builder = builder.unsharded();
-            writer_config_defaults
-        }
-    };
-    if let Some(maintained_indexes) = maintained_indexes {
-        builder = builder.maintained_indexes(maintained_indexes);
-    }
-    for (key, value) in writer_config_defaults {
-        builder = builder.add_writer_config_default(key, value);
-    }
-    builder.execute().await?;
-    table.dataset.update(dataset);
-    Ok(())
+    let mem_index_registry = table.mem_index_registry();
+    table
+        .dataset
+        .commit_and_update(async move {
+            let mut builder = dataset
+                .initialize_mem_wal()
+                .mem_index_registry(mem_index_registry);
+            let writer_config_defaults = match spec {
+                RTEWriteSpec::Bucket {
+                    column,
+                    num_buckets,
+                    writer_config_defaults,
+                    ..
+                } => {
+                    builder = builder.bucket_sharding(column, num_buckets);
+                    writer_config_defaults
+                }
+                RTEWriteSpec::Identity {
+                    column,
+                    writer_config_defaults,
+                    ..
+                } => {
+                    builder = builder.identity_sharding(column);
+                    writer_config_defaults
+                }
+                RTEWriteSpec::Unsharded {
+                    writer_config_defaults,
+                    ..
+                } => {
+                    builder = builder.unsharded();
+                    writer_config_defaults
+                }
+            };
+            if let Some(maintained_indexes) = maintained_indexes {
+                builder = builder.maintained_indexes(maintained_indexes);
+            }
+            for (key, value) in writer_config_defaults {
+                builder = builder.add_writer_config_default(key, value);
+            }
+            builder.execute().await?;
+            Ok::<_, Error>((dataset, ()))
+        })
+        .await
 }
 
 /// Index names for an error message.
@@ -225,11 +230,15 @@ pub(crate) async fn disable_rte(table: &NativeTable) -> Result<()> {
     if let Some(details) = dataset.mem_wal_index_details().await? {
         ensure_mem_wal_merged(&dataset, &details).await?;
     }
-    dataset
-        .drop_index(lance_index::mem_wal::MEM_WAL_INDEX_NAME)
-        .await?;
-    table.dataset.update(dataset);
-    Ok(())
+    table
+        .dataset
+        .commit_and_update(async move {
+            dataset
+                .drop_index(lance_index::mem_wal::MEM_WAL_INDEX_NAME)
+                .await?;
+            Ok::<_, Error>((dataset, ()))
+        })
+        .await
 }
 
 /// Error if any shard of the MemWAL holds rows the base table does not: an

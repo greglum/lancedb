@@ -1406,21 +1406,30 @@ impl NativeTable {
         upsert_values: impl IntoIterator<Item = (String, String)>,
     ) -> Result<()> {
         self.dataset.ensure_mutable()?;
+        let upsert_values = upsert_values.into_iter().collect::<Vec<_>>();
         let mut dataset = (*self.dataset.get().await?).clone();
-        dataset.update_config(upsert_values).await?;
-        self.dataset.update(dataset);
-        Ok(())
+        self.dataset
+            .commit_and_update(async move {
+                dataset.update_config(upsert_values).await?;
+                Ok::<_, Error>((dataset, ()))
+            })
+            .await
     }
 
     /// Delete keys from the config
     pub async fn delete_config_keys(&self, delete_keys: &[&str]) -> Result<()> {
         self.dataset.ensure_mutable()?;
+        let removals = delete_keys
+            .iter()
+            .map(|key| (key.to_string(), None::<String>))
+            .collect::<Vec<_>>();
         let mut dataset = (*self.dataset.get().await?).clone();
-        dataset
-            .update_config(delete_keys.iter().map(|key| (*key, None::<&str>)))
-            .await?;
-        self.dataset.update(dataset);
-        Ok(())
+        self.dataset
+            .commit_and_update(async move {
+                dataset.update_config(removals).await?;
+                Ok::<_, Error>((dataset, ()))
+            })
+            .await
     }
 
     /// Update schema metadata
@@ -1429,13 +1438,17 @@ impl NativeTable {
         upsert_values: impl IntoIterator<Item = (String, String)>,
     ) -> Result<()> {
         self.dataset.ensure_mutable()?;
+        let upsert_values = upsert_values.into_iter().collect::<Vec<_>>();
         let mut dataset = (*self.dataset.get().await?).clone();
-        dataset
-            .update_schema_metadata(upsert_values)
-            .replace()
-            .await?;
-        self.dataset.update(dataset);
-        Ok(())
+        self.dataset
+            .commit_and_update(async move {
+                dataset
+                    .update_schema_metadata(upsert_values)
+                    .replace()
+                    .await?;
+                Ok::<_, Error>((dataset, ()))
+            })
+            .await
     }
 
     /// Update field metadata
@@ -1451,10 +1464,14 @@ impl NativeTable {
         new_values: impl IntoIterator<Item = (u32, HashMap<String, String>)>,
     ) -> Result<()> {
         self.dataset.ensure_mutable()?;
+        let new_values = new_values.into_iter().collect::<Vec<_>>();
         let mut dataset = (*self.dataset.get().await?).clone();
-        dataset.replace_field_metadata(new_values).await?;
-        self.dataset.update(dataset);
-        Ok(())
+        self.dataset
+            .commit_and_update(async move {
+                dataset.replace_field_metadata(new_values).await?;
+                Ok::<_, Error>((dataset, ()))
+            })
+            .await
     }
 }
 
@@ -1916,9 +1933,13 @@ impl BaseTable for NativeTable {
     async fn drop_index(&self, index_name: &str) -> Result<()> {
         self.dataset.ensure_mutable()?;
         let mut dataset = (*self.dataset.get().await?).clone();
-        dataset.drop_index(index_name).await?;
-        self.dataset.update(dataset);
-        Ok(())
+        let index_name = index_name.to_string();
+        self.dataset
+            .commit_and_update(async move {
+                dataset.drop_index(&index_name).await?;
+                Ok::<_, Error>((dataset, ()))
+            })
+            .await
     }
 
     async fn prewarm_index(&self, index_name: &str) -> Result<()> {
@@ -2060,9 +2081,12 @@ impl BaseTable for NativeTable {
             });
         }
         let dataset = self.dataset.writable_dataset().await?;
-        let updated = dataset.add_bases(bases, None).await?;
-        self.dataset.update(updated);
-        Ok(())
+        self.dataset
+            .commit_and_update(async move {
+                let updated = dataset.add_bases(bases, None).await?;
+                Ok::<_, Error>((updated, ()))
+            })
+            .await
     }
 
     async fn list_bases(&self) -> Result<Vec<BasePath>> {
@@ -2216,13 +2240,18 @@ impl BaseTable for NativeTable {
         self.dataset.ensure_mutable()?;
         self.ensure_not_a_view("update metadata on").await?;
         let mut dataset = (*self.dataset.get().await?).clone();
-        let builder = dataset.update_metadata(update.metadata);
-        let updated = if update.replace {
-            builder.replace().await?
-        } else {
-            builder.await?
-        };
-        self.dataset.update(dataset);
+        let updated = self
+            .dataset
+            .commit_and_update(async move {
+                let builder = dataset.update_metadata(update.metadata);
+                let updated = if update.replace {
+                    builder.replace().await?
+                } else {
+                    builder.await?
+                };
+                Ok::<_, Error>((dataset, updated))
+            })
+            .await?;
         self.bump_freshness();
         Ok(updated)
     }
@@ -2231,13 +2260,18 @@ impl BaseTable for NativeTable {
         self.dataset.ensure_mutable()?;
         self.ensure_not_a_view("update config on").await?;
         let mut dataset = (*self.dataset.get().await?).clone();
-        let builder = dataset.update_config(update.metadata);
-        let updated = if update.replace {
-            builder.replace().await?
-        } else {
-            builder.await?
-        };
-        self.dataset.update(dataset);
+        let updated = self
+            .dataset
+            .commit_and_update(async move {
+                let builder = dataset.update_config(update.metadata);
+                let updated = if update.replace {
+                    builder.replace().await?
+                } else {
+                    builder.await?
+                };
+                Ok::<_, Error>((dataset, updated))
+            })
+            .await?;
         self.bump_freshness();
         Ok(updated)
     }
@@ -2265,13 +2299,18 @@ impl BaseTable for NativeTable {
                 update.metadata.insert(key.to_owned(), Some(value.clone()));
             }
         }
-        let builder = dataset.update_schema_metadata(update.metadata);
-        let updated = if update.replace {
-            builder.replace().await?
-        } else {
-            builder.await?
-        };
-        self.dataset.update(dataset);
+        let updated = self
+            .dataset
+            .commit_and_update(async move {
+                let builder = dataset.update_schema_metadata(update.metadata);
+                let updated = if update.replace {
+                    builder.replace().await?
+                } else {
+                    builder.await?
+                };
+                Ok::<_, Error>((dataset, updated))
+            })
+            .await?;
         self.bump_freshness();
         Ok(updated)
     }

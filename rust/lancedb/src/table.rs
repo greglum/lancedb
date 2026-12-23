@@ -189,6 +189,19 @@ fn version_as_of(versions: Vec<Version>, timestamp: DateTime<Utc>) -> Result<u64
 /// A Table is a collection of strong typed Rows.
 ///
 /// The type of the each row is defined in Apache Arrow [arrow_schema::Schema].
+///
+/// # Cancellation
+///
+/// If you drop the future of a write before it completes, the outcome of the
+/// write is unknown. An in-flight commit can still succeed after you read an
+/// unchanged table version.
+///
+/// In LanceDB Embedded, this handle moves to the new version once such a commit
+/// succeeds. The exceptions are [`Table::merge_insert`], [`Table::update`],
+/// [`Table::create_index`], [`Table::optimize`], [`Table::add_columns`] with
+/// computed values, [`Table::alter_columns`] with a new data type or
+/// `nullable: false`, and writes that a namespace server runs. After you cancel
+/// one of those, call [`Table::checkout_latest`] to see what was committed.
 #[derive(Clone, Debug)]
 pub struct Table {
     inner: Arc<dyn BaseTable>,

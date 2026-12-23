@@ -45,6 +45,7 @@ lance-file = { workspace = true }
 lance-io = { workspace = true }
 lance-index = { workspace = true, features = ["tokenizer-jieba", "tokenizer-lindera"] }
 lance-table = { workspace = true }
+lance-table-runtime = { workspace = true }
 lance-linalg = { workspace = true }
 lance-encoding = { workspace = true }
 lance-arrow = { workspace = true }
@@ -182,7 +183,7 @@ huggingface = [
     "lance-namespace-impls/dir-huggingface",
 ]
 dynamodb = ["lance/dynamodb", "aws"]
-remote = [
+remote = ["test-fixtures", "experimental-functions", 
     "dep:arrow-flight",
     "dep:reqwest",
     "dep:http",

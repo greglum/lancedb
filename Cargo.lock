@@ -6272,6 +6272,7 @@ dependencies = [
  "lance-namespace",
  "lance-namespace-impls",
  "lance-table",
+ "lance-table-runtime",
  "lance-testing",
  "log",
  "metrics",
