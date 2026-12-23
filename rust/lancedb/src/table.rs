@@ -199,7 +199,7 @@ fn version_as_of(versions: Vec<Version>, timestamp: DateTime<Utc>) -> Result<u64
 /// In LanceDB Embedded, this handle still moves to the new version when one of
 /// these writes commits after you dropped its future:
 ///
-/// - [`Table::add`], unless a namespace server runs it
+/// - [`Table::add`]
 /// - [`Table::add_columns`] with null columns, computed columns, or several kinds
 ///   of columns in one call
 /// - [`Table::alter_columns`] that only renames columns or makes them nullable
@@ -207,8 +207,12 @@ fn version_as_of(versions: Vec<Version>, timestamp: DateTime<Utc>) -> Result<u64
 /// - [`Table::update_metadata`], [`Table::update_config`],
 ///   [`Table::update_schema_metadata`] and [`Table::update_field_metadata`]
 ///
-/// After you cancel any other write, call [`Table::checkout_latest`] to see what
-/// was committed.
+/// A background task does this, so the Tokio runtime must stay alive until the
+/// commit completes.
+///
+/// Call [`Table::checkout_latest`] to see what was committed after you cancel any
+/// other write, or any write to a table opened through a namespace client. Such a
+/// table can still report the old version after one of the writes above.
 #[derive(Clone, Debug)]
 pub struct Table {
     inner: Arc<dyn BaseTable>,
