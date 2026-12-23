@@ -208,14 +208,18 @@ fn version_as_of(versions: Vec<Version>, timestamp: DateTime<Utc>) -> Result<u64
 ///   [`Table::update_schema_metadata`] and [`Table::update_field_metadata`]
 ///
 /// A background task does this, so the Tokio runtime must stay alive until the
-/// commit completes.
+/// commit completes. For a table from [`connect_namespace`](crate::connect_namespace),
+/// the task also raises the freshness timestamp sent with later reads, so the
+/// namespace server is asked for a snapshot at least as new as that commit.
 ///
 /// Call [`Table::checkout_latest`] to see what was committed after you cancel:
 ///
 /// - any other write
 /// - any write in LanceDB Enterprise
-/// - any write to a table from `connect_namespace` or a namespace client, because
-///   this handle can still report the old version
+/// - any write that a namespace server executes, see
+///   [`NamespaceClientPushdownOperation`](crate::connection::NamespaceClientPushdownOperation)
+/// - any write to a table opened through your own namespace client, because this
+///   handle can still report the old version
 #[derive(Clone, Debug)]
 pub struct Table {
     inner: Arc<dyn BaseTable>,
