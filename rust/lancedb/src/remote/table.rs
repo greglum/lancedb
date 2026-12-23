@@ -20745,6 +20745,12 @@ mod tests {
                 "drop_columns",
                 "update_field_metadata",
                 "schema_metadata/update",
+                "tags/create",
+                "tags/delete",
+                "create_index",
+                "index/id_idx/drop",
+                "enable_rte",
+                "disable_rte",
             ] {
                 let batch = record_batch!(("id", Int32, [1, 2])).unwrap();
                 let describe = describe_response(&batch.schema());
@@ -20838,6 +20844,10 @@ mod tests {
                         .update_schema_metadata(MetadataUpdate::new().set("key", "value"))
                         .await
                         .map(|_| ()),
+                    "tags/create" | "tags/delete" | "create_index" | "index/id_idx/drop"
+                    | "enable_rte" | "disable_rte" => {
+                        super::write_tests::tag_or_index_call(&table, op).await
+                    }
                     _ => {
                         let reader =
                             RecordBatchIterator::new(vec![Ok(batch.clone())], batch.schema());
@@ -20848,6 +20858,94 @@ mod tests {
                 };
                 assert!(result.is_err(), "{op}, {status}");
                 assert_eq!(attempts.load(Ordering::SeqCst), 1, "{op}, {status}");
+            }
+        }
+    }
+
+    #[rstest]
+    #[case::tag_create("tags/create", 429)]
+    #[case::tag_delete("tags/delete", 429)]
+    #[case::create_index("create_index", 429)]
+    #[case::drop_index("index/id_idx/drop", 429)]
+    #[case::enable_rte("enable_rte", 429)]
+    #[case::disable_rte("disable_rte", 429)]
+    // Setting a tag to the same version twice is harmless.
+    #[case::tag_update("tags/update", 503)]
+    #[tokio::test]
+    async fn test_tag_and_index_calls_keep_safe_retries(
+        #[case] op: &'static str,
+        #[case] status: u16,
+    ) {
+        let ids = Arc::new(Mutex::new(Vec::new()));
+        let observed = ids.clone();
+        let table = Table::new_with_handler("my_table", move |request| {
+            if request.url().path().ends_with("/describe/") {
+                return simple_describe_response();
+            }
+            assert!(request.url().path().contains(op));
+            let mut ids = observed.lock().unwrap();
+            ids.push(request.headers()["x-request-id"].clone());
+            http::Response::builder()
+                .status(if ids.len() == 1 { status } else { 200 })
+                .body("{}".to_string())
+                .unwrap()
+        });
+
+        super::write_tests::tag_or_index_call(&table, op)
+            .await
+            .unwrap();
+        let ids = ids.lock().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], ids[1], "a retry keeps the request ID");
+    }
+
+    #[rstest]
+    #[case::duplicate_tag(
+        "tags/create",
+        400,
+        r#"{"code":13,"error":"Bad request: InvalidArgument: Ref conflict error: tag v1 already exists"}"#
+    )]
+    #[case::missing_tag(
+        "tags/delete",
+        404,
+        r#"{"code":4,"error":"Not found: tag v1 does not exist"}"#
+    )]
+    #[case::structured_conflict(
+        "create_index",
+        409,
+        r#"{"code":6,"error":"already exists","error_code":"already_exists","resource":{"kind":"table","name":"my_table","namespace_path":[]}}"#
+    )]
+    #[tokio::test]
+    async fn test_tag_and_index_calls_preserve_server_errors(
+        #[case] op: &'static str,
+        #[case] status: u16,
+        #[case] body: &'static str,
+    ) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let table = Table::new_with_handler("my_table", move |request| {
+            if request.url().path().ends_with("/describe/") {
+                return simple_describe_response();
+            }
+            observed.fetch_add(1, Ordering::SeqCst);
+            http::Response::builder()
+                .status(status)
+                .body(body.to_string())
+                .unwrap()
+        });
+
+        let err = super::write_tests::tag_or_index_call(&table, op)
+            .await
+            .unwrap_err();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        match status {
+            404 => assert!(matches!(err, Error::TableNotFound { .. }), "{err:?}"),
+            _ => {
+                assert!(
+                    matches!(&err, Error::Http { status_code: Some(code), .. } if code.as_u16() == status),
+                    "{err:?}"
+                );
+                assert_eq!(err.http_error_details().is_some(), status == 409);
             }
         }
     }
