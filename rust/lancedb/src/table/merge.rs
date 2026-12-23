@@ -3155,6 +3155,31 @@ mod lsm_tests {
             .collect()
     }
 
+    /// A handle opened before another handle enabled the RTE must not commit
+    /// around it, and must read back what it wrote through it.
+    #[tokio::test]
+    async fn lsm_merge_insert_from_handle_opened_before_enable_rte() {
+        let dir = tempdir().unwrap();
+        let table = id_value_table(&dir).await;
+        let conn = connect(dir.path().to_str().unwrap())
+            .execute()
+            .await
+            .unwrap();
+        let stale = conn.open_table("t").execute().await.unwrap();
+        table.enable_rte(RTEWriteSpec::unsharded()).await.unwrap();
+
+        let mut builder = stale.merge_insert(&[]);
+        builder
+            .when_matched_update_all(None)
+            .when_not_matched_insert_all();
+        let result = builder.execute(id_value_reader(vec![3, 4])).await.unwrap();
+        assert_eq!(result.version, 0);
+
+        let mut ids = collect_ids(stale.query().execute().await.unwrap()).await;
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2, 3, 4]);
+    }
+
     /// Upsert `ids` (value = 0..n) through the LSM `merge_insert` path.
     async fn lsm_upsert(table: &Table, ids: Vec<i64>) {
         let mut builder = table.merge_insert(&[]);
