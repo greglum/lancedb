@@ -1,0 +1,47 @@
+name: Fork validation
+run-name: python e4887e7707d58d0e0afae0dda43616b4d2f5b1ff
+
+on:
+  push:
+    branches: ["fork-validation/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'greglum/lancedb'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: e4887e7707d58d0e0afae0dda43616b4d2f5b1ff
+          persist-credentials: false
+      - name: Confirm the tested commit
+        run: test "$(git rev-parse HEAD)" = "e4887e7707d58d0e0afae0dda43616b4d2f5b1ff"
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h .
+      - name: Validate
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler libssl-dev
+          pipx install uv==0.13.9
+          cd python
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+          uv sync --locked --extra tests --extra dev
+          uv run --no-sync pytest python/tests -vv --durations=10 -m "not slow and not s3_test"
+      - name: Report disk space
+        if: always()
+        run: df -h .
