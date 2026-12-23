@@ -1846,6 +1846,80 @@ async fn test_read_consistency_interval() {
     }
 }
 
+/// Delete, update and merge insert match rows another handle committed, even
+/// when the consistency policy keeps this handle's reads on an older version.
+#[rstest::rstest]
+#[tokio::test]
+async fn test_row_writes_match_rows_from_other_handles(
+    #[values(None, Some(Duration::from_secs(3600)))] interval: Option<Duration>,
+    #[values("delete", "update", "upsert", "insert if absent")] write: &str,
+) {
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Int32Type;
+
+    async fn rows(table: &Table) -> Vec<i32> {
+        let batches: Vec<RecordBatch> = table
+            .query()
+            .execute()
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        let mut rows: Vec<i32> = batches
+            .iter()
+            .flat_map(|batch| batch["i"].as_primitive::<Int32Type>().values().to_vec())
+            .collect();
+        rows.sort_unstable();
+        rows
+    }
+
+    let tmp_dir = tempdir().unwrap();
+    let uri = tmp_dir.path().to_str().unwrap();
+    let conn = connect(uri).execute().await.unwrap();
+    let other = conn
+        .create_table("my_table", sample_rows(vec![1]))
+        .execute()
+        .await
+        .unwrap();
+    let mut builder = ConnectBuilder::new(uri);
+    if let Some(interval) = interval {
+        builder = builder.read_consistency_interval(interval);
+    }
+    let stale_conn = builder.execute().await.unwrap();
+    let stale = stale_conn.open_table("my_table").execute().await.unwrap();
+
+    other.add(sample_rows(vec![5])).execute().await.unwrap();
+    assert_eq!(rows(&stale).await, vec![1]);
+
+    let expected = match write {
+        "delete" => {
+            let result = stale.delete("i = 5").await.unwrap();
+            assert_eq!(result.num_deleted_rows, 1);
+            vec![1]
+        }
+        "update" => {
+            let update = stale.update().only_if("i = 5").column("i", "50");
+            assert_eq!(update.execute().await.unwrap().rows_updated, 1);
+            vec![1, 50]
+        }
+        _ => {
+            let mut merge = stale.merge_insert(&["i"]);
+            merge.when_not_matched_insert_all();
+            if write == "upsert" {
+                merge.when_matched_update_all(None);
+            }
+            let result = merge.execute(sample_rows(vec![5, 6])).await.unwrap();
+            assert_eq!(result.num_inserted_rows, 1);
+            vec![1, 5, 6]
+        }
+    };
+
+    let fresh = conn.open_table("my_table").execute().await.unwrap();
+    assert_eq!(rows(&fresh).await, expected);
+    assert_eq!(rows(&stale).await, expected);
+}
+
 #[tokio::test]
 async fn test_time_travel_write() {
     let tmp_dir = tempdir().unwrap();

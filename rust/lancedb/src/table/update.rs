@@ -98,10 +98,9 @@ pub(crate) async fn execute_update(
     mut update: UpdateBuilder,
 ) -> Result<UpdateResult> {
     update.canonicalize_filter()?;
-    table.dataset.ensure_mutable()?;
 
-    // 1. Snapshot the current dataset
-    let dataset = table.dataset.get().await?;
+    // 1. Snapshot the latest version, so rows other handles committed are matched
+    let dataset = table.row_write_dataset(false).await?;
     crate::materialized_view::ensure_not_a_view(&table.name, &dataset.schema().metadata, "update")?;
     super::computed_columns::ensure_not_written(
         &arrow_schema::Schema::from(dataset.schema()),

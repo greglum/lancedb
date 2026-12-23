@@ -1331,6 +1331,31 @@ impl NativeTable {
         )
     }
 
+    /// The version a delete, update or merge insert matches rows against: the
+    /// latest one, so that it sees every commit that finished before the call.
+    ///
+    /// With `use_rte`, a table with an RTE write spec keeps the handle's version.
+    /// Those writes address rows by primary key, and looking up the latest version
+    /// would double the requests of an upsert that is one WAL append.
+    pub(crate) async fn row_write_dataset(&self, use_rte: bool) -> Result<Arc<lance::Dataset>> {
+        use lance::dataset::mem_wal::DatasetMemWalExt;
+
+        if use_rte {
+            let dataset = self.dataset.writable_dataset().await?;
+            if dataset.mem_wal_index_details().await?.is_some() {
+                return Ok(dataset);
+            }
+        }
+        let latest = self.dataset.latest_writable_dataset().await?;
+        if use_rte && latest.mem_wal_index_details().await?.is_some() {
+            // Another handle installed the spec. An RTE write commits no version
+            // that would move this handle, so move it here or it cannot read the
+            // rows it is about to write.
+            self.dataset.update(latest.as_ref().clone());
+        }
+        Ok(latest)
+    }
+
     /// Merge new data into this table.
     pub async fn merge(
         &mut self,
@@ -2013,14 +2038,20 @@ impl BaseTable for NativeTable {
                 .namespace_merge_insert(client.as_ref(), params, new_data)
                 .await;
         }
-        self.dataset.ensure_mutable()?;
+        let dataset = self
+            .row_write_dataset(params.use_rte != Some(false))
+            .await?;
         let source_schema = new_data.schema();
-        self.ensure_not_a_view("merge insert into").await?;
+        crate::materialized_view::ensure_not_a_view(
+            &self.name,
+            &dataset.schema().metadata,
+            "merge insert into",
+        )?;
         computed_columns::ensure_not_written(
-            &Schema::from(self.dataset.get().await?.schema()),
+            &Schema::from(dataset.schema()),
             source_schema.fields().iter().map(|f| f.name().as_str()),
         )?;
-        let result = merge::execute_merge_insert(self, params, new_data).await?;
+        let result = merge::execute_merge_insert(self, dataset, params, new_data).await?;
         self.bump_freshness();
         Ok(result)
     }

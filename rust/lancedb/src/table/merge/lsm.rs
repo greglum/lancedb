@@ -744,7 +744,7 @@ pub(crate) enum LsmDispatch {
 /// path, validating the builder against the installed spec.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) async fn lsm_dispatch_decision(
-    table: &NativeTable,
+    dataset: &Dataset,
     params: &MergeInsertBuilder,
 ) -> Result<LsmDispatch> {
     // Explicit opt-out: use the standard path regardless of any installed spec.
@@ -752,7 +752,6 @@ pub(crate) async fn lsm_dispatch_decision(
         return Ok(LsmDispatch::Standard);
     }
 
-    let dataset = table.dataset.get().await?;
     let Some(details) = dataset.mem_wal_index_details().await? else {
         // No write spec installed. `use_rte(true)` demanded RTE routing, so
         // that is an error; otherwise fall back to the standard path.
@@ -860,11 +859,11 @@ fn resolve_lsm_mode(details: &MemWalIndexDetails) -> Result<LsmMode> {
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) async fn execute_lsm_merge_insert(
     table: &NativeTable,
+    dataset: &Dataset,
     plan: LsmPlan,
     validate_single_shard: bool,
     mut new_data: SendableRecordBatchStream,
 ) -> Result<MergeResult> {
-    let dataset = table.dataset.get().await?;
     let target_schema: SchemaRef = Arc::new(ArrowSchema::from(dataset.schema()));
     let stream_schema = new_data.schema();
     let encode_json = stream_schema
@@ -919,13 +918,7 @@ pub(crate) async fn execute_lsm_merge_insert(
     let writer = table
         .dataset
         .shard_writer()
-        .writer_for_shard(
-            dataset.as_ref(),
-            &plan.dir_id,
-            shard_id,
-            config,
-            "merge_insert",
-        )
+        .writer_for_shard(dataset, &plan.dir_id, shard_id, config, "merge_insert")
         .await?;
     writer.put(batches).await?;
 

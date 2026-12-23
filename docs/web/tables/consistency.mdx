@@ -26,6 +26,8 @@ for the experiment.
 In **LanceDB Embedded**, a table handle sees its own committed writes. By default, it does
 not automatically check for changes made through other handles or processes.
 Use a read consistency interval or `checkout_latest()` to pick up those changes.
+These settings affect reads. `delete`, `update`, and `merge_insert` match rows
+against the latest committed version, whichever setting the handle uses.
 
 In **LanceDB Enterprise**, readers use the service's configured freshness
 policy.

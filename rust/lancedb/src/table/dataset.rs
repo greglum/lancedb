@@ -274,6 +274,25 @@ impl DatasetConsistencyWrapper {
         Ok(state.dataset.clone())
     }
 
+    /// Capture the latest committed version of a writable handle's branch,
+    /// whatever the consistency policy is.
+    ///
+    /// For writes that match rows. [`writable_dataset`](Self::writable_dataset)
+    /// may return a version that lacks rows other handles committed, and Lance
+    /// reports no conflict for a row the write never saw. This leaves the
+    /// handle's own snapshot alone, so a write that fails does not move its reads.
+    pub(crate) async fn latest_writable_dataset(&self) -> Result<Arc<Dataset>> {
+        let mut dataset = {
+            let state = self.state.lock()?;
+            if state.pinned_version.is_some() {
+                return Err(read_only_error());
+            }
+            state.dataset.as_ref().clone()
+        };
+        dataset.checkout_latest().await?;
+        Ok(Arc::new(dataset))
+    }
+
     /// The branch of the visible snapshot, or `None` for `main`.
     pub fn current_branch(&self) -> Option<String> {
         self.state

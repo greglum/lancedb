@@ -652,19 +652,21 @@ fn validate_merge_source_type(
 /// Internal implementation of the merge insert logic
 ///
 /// This logic was moved from NativeTable::merge_insert to keep table.rs clean.
+/// `dataset` comes from [`NativeTable::row_write_dataset`].
 pub(crate) async fn execute_merge_insert(
     table: &NativeTable,
+    mut dataset: Arc<lance::Dataset>,
     mut params: MergeInsertBuilder,
     new_data: Box<dyn Scannable>,
 ) -> Result<MergeResult> {
     params.canonicalize_filters()?;
-    let schema = table.schema().await?;
+    let schema = Arc::new(arrow_schema::Schema::from(dataset.schema()));
     let matched_columns = params.matched_source_columns(new_data.schema().fields());
     super::computed_columns::ensure_not_written(
         schema.as_ref(),
         matched_columns.iter().map(String::as_str),
     )?;
-    match lsm::lsm_dispatch_decision(table, &params).await? {
+    match lsm::lsm_dispatch_decision(&dataset, &params).await? {
         lsm::LsmDispatch::Lsm(plan) => {
             validate_merge_source_fields(new_data.schema().fields(), schema.fields(), "")?;
             // Preserve the existing LSM source preprocessing and execution path.
@@ -685,8 +687,13 @@ pub(crate) async fn execute_merge_insert(
             } else {
                 new_data.into_stream()
             };
-            let future =
-                lsm::execute_lsm_merge_insert(table, plan, params.validate_single_shard, source);
+            let future = lsm::execute_lsm_merge_insert(
+                table,
+                &dataset,
+                plan,
+                params.validate_single_shard,
+                source,
+            );
             return match params.timeout {
                 Some(timeout) => match tokio::time::timeout(timeout, future).await {
                     Ok(result) => result,
@@ -723,7 +730,14 @@ pub(crate) async fn execute_merge_insert(
         prepared
     };
 
-    let dataset = table.dataset.get().await?;
+    // Collecting a streamed source can take a while. If the handle moved to a
+    // newer version of the branch in the meantime, match against that one.
+    let current = table.dataset.get().await?;
+    if current.manifest().branch == dataset.manifest().branch
+        && current.manifest().version > dataset.manifest().version
+    {
+        dataset = current;
+    }
     let on = params.on.clone();
     let mut builder = LanceMergeInsertBuilder::try_new(dataset.clone(), params.on)?;
     match (
@@ -3153,6 +3167,31 @@ mod lsm_tests {
                     .to_vec()
             })
             .collect()
+    }
+
+    /// A handle opened before another handle enabled the RTE must not commit
+    /// around it, and must read back what it wrote through it.
+    #[tokio::test]
+    async fn lsm_merge_insert_from_handle_opened_before_enable_rte() {
+        let dir = tempdir().unwrap();
+        let table = id_value_table(&dir).await;
+        let conn = connect(dir.path().to_str().unwrap())
+            .execute()
+            .await
+            .unwrap();
+        let stale = conn.open_table("t").execute().await.unwrap();
+        table.enable_rte(RTEWriteSpec::unsharded()).await.unwrap();
+
+        let mut builder = stale.merge_insert(&[]);
+        builder
+            .when_matched_update_all(None)
+            .when_not_matched_insert_all();
+        let result = builder.execute(id_value_reader(vec![3, 4])).await.unwrap();
+        assert_eq!(result.version, 0);
+
+        let mut ids = collect_ids(stale.query().execute().await.unwrap()).await;
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2, 3, 4]);
     }
 
     /// Upsert `ids` (value = 0..n) through the LSM `merge_insert` path.
