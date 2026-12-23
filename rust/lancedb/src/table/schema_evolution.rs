@@ -349,7 +349,7 @@ pub(crate) async fn execute_add_mixed(
             .add_columns(NewColumnTransform::BatchUDF(udf), None, None)
             .await?;
         let version = dataset.version().version;
-        table.dataset.update(dataset);
+        table.dataset.update_at_gate(dataset).await;
         return Ok(AddColumnsResult { version });
     }
 
@@ -414,7 +414,7 @@ pub(crate) async fn execute_add_mixed(
         .execute(transaction)
         .await?;
     let version = dataset.version().version;
-    table.dataset.update(dataset);
+    table.dataset.update_at_gate(dataset).await;
     Ok(AddColumnsResult { version })
 }
 
@@ -492,7 +492,7 @@ pub(crate) async fn commit_add_columns(
     let mut dataset = (*table.dataset.get().await?).clone();
     dataset.add_columns(transforms, read_columns, None).await?;
     let version = dataset.version().version;
-    table.dataset.update(dataset);
+    table.dataset.update_at_gate(dataset).await;
     Ok(AddColumnsResult { version })
 }
 
@@ -609,7 +609,7 @@ pub(crate) async fn execute_alter_columns(
     computed_columns::ensure_not_retyped(schema.as_ref(), &retyped)?;
     dataset.alter_columns(alterations).await?;
     let version = dataset.version().version;
-    table.dataset.update(dataset);
+    table.dataset.update_at_gate(dataset).await;
     Ok(AlterColumnsResult { version })
 }
 
@@ -657,7 +657,7 @@ pub(crate) async fn execute_drop_columns(
     }
     dataset.drop_columns(&dropped).await?;
     let version = dataset.version().version;
-    table.dataset.update(dataset);
+    table.dataset.update_at_gate(dataset).await;
     Ok(DropColumnsResult { version })
 }
 
@@ -816,7 +816,7 @@ pub(crate) async fn execute_update_field_metadata(
     builder.await?;
 
     let version = dataset.version().version;
-    table.dataset.update(dataset);
+    table.dataset.update_at_gate(dataset).await;
     Ok(UpdateFieldMetadataResult { version })
 }
 
