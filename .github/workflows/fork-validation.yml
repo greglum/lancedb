@@ -1,0 +1,47 @@
+name: Fork validation
+run-name: clippy 523a06d682d42235496afd5c7261f4c08589beea
+
+on:
+  push:
+    branches: ["fork-validation/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'greglum/lancedb'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: 523a06d682d42235496afd5c7261f4c08589beea
+          persist-credentials: false
+      - name: Confirm the tested commit
+        run: test "$(git rev-parse HEAD)" = "523a06d682d42235496afd5c7261f4c08589beea"
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h .
+      - name: Validate
+        shell: bash
+        run: |
+          rustup component add rustfmt clippy
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler libssl-dev
+          export CC=clang-18 CXX=clang++-18 CARGO_BUILD_JOBS=2
+          cargo fmt --all -- --check
+          cargo clippy --profile ci --workspace --tests --all-features -- -D warnings
+          cargo clippy --profile ci --workspace --tests -- -D warnings
+      - name: Report disk space
+        if: always()
+        run: df -h .
