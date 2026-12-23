@@ -21187,6 +21187,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_add_small_ipc_input_uses_one_writer() {
+        let batches = crate::test_utils::wide_ipc_batches();
+        let describe_body = describe_response(&batches[0].schema());
+        let table = Table::new_with_handler_version(
+            "my_table",
+            semver::Version::new(0, 4, 0),
+            move |request| {
+                let body = match request.url().path() {
+                    "/v1/table/my_table/describe/" => describe_body.clone(),
+                    "/v1/table/my_table/multipart_write/create" => {
+                        r#"{"upload_id": "small-upload"}"#.to_string()
+                    }
+                    "/v1/table/my_table/insert/" => r#"{"version": 1}"#.to_string(),
+                    "/v1/table/my_table/multipart_write/complete" => {
+                        r#"{"version": 3}"#.to_string()
+                    }
+                    path => panic!("Unexpected request path: {}", path),
+                };
+                http::Response::builder().status(200).body(body).unwrap()
+            },
+        );
+
+        let writers = Arc::new(AtomicUsize::new(0));
+        let writers_cb = writers.clone();
+        table
+            .add(batches)
+            .progress(move |p| writers_cb.store(p.total_tasks(), Ordering::SeqCst))
+            .execute()
+            .await
+            .unwrap();
+
+        assert_eq!(writers.load(Ordering::SeqCst), 1, "writers");
+    }
+
+    #[tokio::test]
     async fn test_multipart_write_fallback_old_server() {
         let insert_count = Arc::new(AtomicUsize::new(0));
         let create_count = Arc::new(AtomicUsize::new(0));
