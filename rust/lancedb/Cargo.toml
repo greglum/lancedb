@@ -182,7 +182,7 @@ huggingface = [
     "lance-namespace-impls/dir-huggingface",
 ]
 dynamodb = ["lance/dynamodb", "aws"]
-remote = [
+remote = ["test-fixtures", "experimental-functions", 
     "dep:arrow-flight",
     "dep:reqwest",
     "dep:http",

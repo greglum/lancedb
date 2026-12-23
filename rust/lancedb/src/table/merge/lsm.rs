@@ -182,7 +182,7 @@ pub(crate) async fn enable_rte(table: &NativeTable, spec: RTEWriteSpec) -> Resul
         builder = builder.add_writer_config_default(key, value);
     }
     builder.execute().await?;
-    table.dataset.update(dataset);
+    table.dataset.update_at_gate(dataset).await;
     Ok(())
 }
 
@@ -228,7 +228,7 @@ pub(crate) async fn disable_rte(table: &NativeTable) -> Result<()> {
     dataset
         .drop_index(lance_index::mem_wal::MEM_WAL_INDEX_NAME)
         .await?;
-    table.dataset.update(dataset);
+    table.dataset.update_at_gate(dataset).await;
     Ok(())
 }
 

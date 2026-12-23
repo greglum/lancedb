@@ -105,7 +105,7 @@ pub(super) async fn set_unenforced_primary_key(
         .update_field_metadata()
         .update(field_id, install_edit())?
         .await?;
-    table.dataset.update(dataset);
+    table.dataset.update_at_gate(dataset).await;
     Ok(())
 }
 

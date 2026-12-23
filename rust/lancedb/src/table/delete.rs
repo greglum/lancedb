@@ -50,7 +50,7 @@ pub(crate) async fn execute_delete(
             let delete_result = dataset.delete(&predicate).boxed().await?;
             let num_deleted_rows = delete_result.num_deleted_rows;
             let version = dataset.version().version;
-            table.dataset.update(dataset);
+            table.dataset.update_at_gate(dataset).await;
             Ok(DeleteResult {
                 num_deleted_rows,
                 version,
@@ -63,9 +63,12 @@ pub(crate) async fn execute_delete(
                 .await?;
             let num_deleted_rows = delete_result.num_deleted_rows;
             let version = delete_result.new_dataset.version().version;
-            table.dataset.update(
-                Arc::try_unwrap(delete_result.new_dataset).unwrap_or_else(|arc| (*arc).clone()),
-            );
+            table
+                .dataset
+                .update_at_gate(
+                    Arc::try_unwrap(delete_result.new_dataset).unwrap_or_else(|arc| (*arc).clone()),
+                )
+                .await;
             Ok(DeleteResult {
                 num_deleted_rows,
                 version,

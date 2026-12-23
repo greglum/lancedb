@@ -232,6 +232,20 @@ impl DatasetConsistencyWrapper {
         }
     }
 
+    /// Red branch only: [`update`](Self::update) with the pauses the fix has, in
+    /// the caller's own future. Behaviour is unchanged while no hook is installed.
+    pub(crate) async fn update_at_gate(&self, dataset: Dataset) {
+        #[cfg(feature = "test-fixtures")]
+        use crate::table::datafusion::insert::commit_hook;
+        #[cfg(feature = "test-fixtures")]
+        let uri = dataset.uri().to_string();
+        #[cfg(feature = "test-fixtures")]
+        commit_hook::commit_before_update(&uri).await;
+        self.update(dataset);
+        #[cfg(feature = "test-fixtures")]
+        commit_hook::after_commit(&uri).await;
+    }
+
     /// Checkout a branch and track its HEAD for new versions.
     pub async fn as_branch(&self, branch: impl Into<String>) -> Result<()> {
         let branch = branch.into();

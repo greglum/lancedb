@@ -183,7 +183,7 @@ pub(crate) async fn execute_refresh(
     .await?;
     let committed = replace_fragments(view_ds, stream).await?;
     let version = committed.version().version;
-    native.dataset.update(committed);
+    native.dataset.update_at_gate(committed).await;
     Ok(RefreshMaterializedViewResult {
         mode: Some(RefreshMode::Rebuild),
         rows_written: Some(rows_written.load(Ordering::Relaxed)),
@@ -213,7 +213,7 @@ pub async fn replace_materialized_view_fragments(
     }
     let committed = replace_fragments(dataset, stream).await?;
     let version = committed.version().version;
-    native.dataset.update(committed);
+    native.dataset.update_at_gate(committed).await;
     Ok(version)
 }
 

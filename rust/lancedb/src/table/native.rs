@@ -1408,7 +1408,7 @@ impl NativeTable {
         self.dataset.ensure_mutable()?;
         let mut dataset = (*self.dataset.get().await?).clone();
         dataset.update_config(upsert_values).await?;
-        self.dataset.update(dataset);
+        self.dataset.update_at_gate(dataset).await;
         Ok(())
     }
 
@@ -1419,7 +1419,7 @@ impl NativeTable {
         dataset
             .update_config(delete_keys.iter().map(|key| (*key, None::<&str>)))
             .await?;
-        self.dataset.update(dataset);
+        self.dataset.update_at_gate(dataset).await;
         Ok(())
     }
 
@@ -1434,7 +1434,7 @@ impl NativeTable {
             .update_schema_metadata(upsert_values)
             .replace()
             .await?;
-        self.dataset.update(dataset);
+        self.dataset.update_at_gate(dataset).await;
         Ok(())
     }
 
@@ -1453,7 +1453,7 @@ impl NativeTable {
         self.dataset.ensure_mutable()?;
         let mut dataset = (*self.dataset.get().await?).clone();
         dataset.replace_field_metadata(new_values).await?;
-        self.dataset.update(dataset);
+        self.dataset.update_at_gate(dataset).await;
         Ok(())
     }
 }
@@ -1917,7 +1917,7 @@ impl BaseTable for NativeTable {
         self.dataset.ensure_mutable()?;
         let mut dataset = (*self.dataset.get().await?).clone();
         dataset.drop_index(index_name).await?;
-        self.dataset.update(dataset);
+        self.dataset.update_at_gate(dataset).await;
         Ok(())
     }
 
@@ -2061,7 +2061,7 @@ impl BaseTable for NativeTable {
         }
         let dataset = self.dataset.writable_dataset().await?;
         let updated = dataset.add_bases(bases, None).await?;
-        self.dataset.update(updated);
+        self.dataset.update_at_gate(updated).await;
         Ok(())
     }
 
@@ -2222,7 +2222,7 @@ impl BaseTable for NativeTable {
         } else {
             builder.await?
         };
-        self.dataset.update(dataset);
+        self.dataset.update_at_gate(dataset).await;
         self.bump_freshness();
         Ok(updated)
     }
@@ -2237,7 +2237,7 @@ impl BaseTable for NativeTable {
         } else {
             builder.await?
         };
-        self.dataset.update(dataset);
+        self.dataset.update_at_gate(dataset).await;
         self.bump_freshness();
         Ok(updated)
     }
@@ -2271,7 +2271,7 @@ impl BaseTable for NativeTable {
         } else {
             builder.await?
         };
-        self.dataset.update(dataset);
+        self.dataset.update_at_gate(dataset).await;
         self.bump_freshness();
         Ok(updated)
     }

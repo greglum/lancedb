@@ -223,7 +223,7 @@ impl NativeStagedWrite {
             }
         };
         let version = committed.manifest().version;
-        table.dataset.update(committed);
+        table.dataset.update_at_gate(committed).await;
         table.bump_freshness();
         Ok(self.finish_commit(version, claim).await)
     }

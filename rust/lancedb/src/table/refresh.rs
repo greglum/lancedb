@@ -711,7 +711,7 @@ async fn execute_refresh_column_with_source(
                 .or(stamped);
         }
         if stamped.is_some() {
-            table.dataset.update(latest);
+            table.dataset.update_at_gate(latest).await;
         }
         return Ok(RefreshExecution {
             result: RefreshColumnResult {
@@ -746,7 +746,7 @@ async fn execute_refresh_column_with_source(
             version = stamped;
         }
     }
-    table.dataset.update(new_dataset);
+    table.dataset.update_at_gate(new_dataset).await;
     Ok(RefreshExecution {
         result: RefreshColumnResult {
             rows_filled,
