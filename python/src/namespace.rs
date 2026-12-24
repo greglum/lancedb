@@ -394,7 +394,13 @@ where
 
             // Call the Python method
             let result = py_namespace.call_method1(py, method_name, (request_arg,))?;
-            let bytes_data: Vec<u8> = result.extract(py)?;
+            let result = result.bind(py);
+            // The contract returns a response model with the bytes in `data`; some
+            // clients return the bytes.
+            let bytes_data = match result.extract::<Vec<u8>>() {
+                Ok(bytes) => bytes,
+                Err(err) => result.getattr_opt("data")?.ok_or(err)?.extract()?,
+            };
             Ok::<_, PyErr>(Bytes::from(bytes_data))
         })
     })
