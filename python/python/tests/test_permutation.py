@@ -832,6 +832,21 @@ def test_split_hash_with_discard(mem_db):
     assert row_count > 0  # But not empty
 
 
+@pytest.mark.parametrize("strategy", ["split_sequential", "split_random"])
+@pytest.mark.parametrize(
+    "ratios,expected",
+    [([0.34, 0.56, 0.1], [340, 560, 100]), ([0.05] * 20, [50] * 20)],
+    ids=["three_way", "twenty_equal"],
+)
+def test_split_ratios_that_round_above_one(mem_db, strategy, ratios, expected):
+    tbl = mem_db.create_table("test_table", pa.table({"x": range(1000)}))
+
+    splits = getattr(permutation_builder(tbl), strategy)(ratios=ratios).execute()
+
+    split_ids = splits.search(None).to_arrow()["split_id"].to_pylist()
+    assert [split_ids.count(i) for i in range(len(ratios))] == expected
+
+
 def test_split_sequential(mem_db):
     """Test sequential splitting."""
     tbl = mem_db.create_table(

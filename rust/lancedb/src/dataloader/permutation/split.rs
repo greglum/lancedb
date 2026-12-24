@@ -1129,6 +1129,26 @@ mod tests {
     }
 
     #[test]
+    fn test_split_sizes_accept_ratios_that_round_above_one() {
+        for ratios in [vec![0.34, 0.56, 0.1], vec![0.05; 20], vec![0.01; 100]] {
+            // Added as f64 values, these ratios come out just above 1.0.
+            assert!(ratios.iter().sum::<f64>() > 1.0);
+
+            let splits = ratios.len();
+            let sizes = SplitSizes::Percentages(ratios);
+            sizes.validate(1000).unwrap();
+            let counts = sizes.to_counts(1000);
+            assert_eq!(counts.len(), splits);
+            assert_eq!(counts.iter().sum::<u64>(), 1000);
+        }
+
+        // An excess larger than rounding is still an error.
+        for ratios in [vec![0.5, 0.500001], vec![0.6, 0.400000001]] {
+            assert!(SplitSizes::Percentages(ratios).validate(1000).is_err());
+        }
+    }
+
+    #[test]
     fn test_split_sizes_counts_validation() {
         // Valid counts
         let sizes = SplitSizes::Counts(vec![30, 70]);
