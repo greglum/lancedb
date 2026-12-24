@@ -5414,3 +5414,39 @@ def test_hybrid_preserves_captured_branch_incarnation(
         assert {(r.branch, r.version) for r in ns.requests} == {
             ("exp", selected_version)
         }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("wrap", [False, True], ids=["bytes", "response_model"])
+async def test_query_table_pushdown_response_shapes(tmp_path, wrap, use_async):
+    from lance_namespace_urllib3_client.models.query_table_response import (
+        QueryTableResponse,
+    )
+
+    lancedb.connect(tmp_path).create_table("items", [{"id": 1}])
+    # Differs from the stored rows, so a local read cannot pass.
+    ipc = _ipc_file(pa.table({"id": [7, 8]}))
+
+    class QueryNamespace(LanceNamespace):
+        def namespace_id(self) -> str:
+            return f"query-response:{tmp_path}"
+
+        def describe_table(self, request):
+            return DescribeTableResponse(location=str(tmp_path / "items.lance"))
+
+        def query_table(self, request):
+            return QueryTableResponse(data=ipc) if wrap else ipc
+
+    pushdown = ["QueryTable"]
+    if use_async:
+        table = await lancedb.AsyncLanceNamespaceDBConnection(
+            QueryNamespace(), namespace_client_pushdown_operations=pushdown
+        ).open_table("items")
+        result = await table.query().limit(2).to_arrow()
+    else:
+        table = LanceNamespaceDBConnection(
+            QueryNamespace(), namespace_client_pushdown_operations=pushdown
+        ).open_table("items")
+        result = table.search().limit(2).to_arrow()
+    assert result["id"].to_pylist() == [7, 8]
