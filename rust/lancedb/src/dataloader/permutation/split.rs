@@ -769,7 +769,11 @@ impl SplitSizes {
                         });
                     }
                 }
-                if percentages.iter().sum::<f64>() > 1.0 {
+                // Decimal ratios are rounded to f64, so ratios that add up to
+                // exactly 1.0 on paper (0.34 + 0.56 + 0.1) can sum to slightly
+                // more. The error is at most one epsilon per ratio.
+                let rounding = percentages.len() as f64 * f64::EPSILON;
+                if percentages.iter().sum::<f64>() > 1.0 + rounding {
                     return Err(Error::InvalidInput {
                         message: "Split percentages must sum to 1.0 or less".to_string(),
                     });
