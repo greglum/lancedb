@@ -1593,7 +1593,16 @@ describe.each(["15", "16", "17", "18", "19", "20", "21"])(
     it("preserves signed fractional timestamps and Arrow validation", () => {
       const { arrow, sdk } = loadRuntime(major);
       const type = new arrow.TimestampMicrosecond();
-      const ticks = [-1_000_500n, 1_700_000_001_234_567n];
+      // 1112000001234.567 * 1000 is not an integer in float64; Arrow 17+ reads
+      // 1118n via split division as 1.1179999999999999.
+      const ticks = [
+        -1_000_500n,
+        1_700_000_001_234_567n,
+        1_112_000_001_234_567n,
+        1_118n,
+      ];
+      // Arrow 15 and 16 read pre-1970 microseconds with extra rounding error.
+      if (Number(major) >= 17) ticks.push(-1_112_000_001_234_567n, -1_118n);
       const data = new BigInt64Array(ticks);
       const input = new arrow.Table({
         at: arrow.makeVector(

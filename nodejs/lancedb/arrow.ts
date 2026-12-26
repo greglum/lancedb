@@ -1172,7 +1172,10 @@ export class MakeArrowTableOptions {
  * version. LanceDB corrects Arrow 15's negative tick wrap within the safe
  * integer range. For nanoseconds beyond that range, it keeps whole milliseconds
  * exact and rounds the fraction to the nearest nanosecond, with ties toward the
- * later timestamp.
+ * later timestamp. A microsecond value with absolute magnitude under 2^42
+ * milliseconds (about the years 1830 to 2109) keeps its exact ticks when it
+ * equals `ticks / 1000` or `Math.trunc(ticks / 1000) + (ticks % 1000) / 1000`
+ * in float64, matching Arrow 17 and later `toArray()` output in that range.
  *
  * A date column takes a `Date` or integer epoch milliseconds (a date64 column
  * also a `bigint`); a date32 column keeps the UTC day of the value.  Other
@@ -2718,7 +2721,7 @@ function checkedTimestampTicks(
   value: unknown,
   type: Timestamp,
 ): bigint | undefined {
-  let ticks: bigint;
+  let ticks: bigint | undefined;
   if (utilTypes.isDate(value)) {
     const time = value.getTime();
     if (Number.isNaN(time)) {
@@ -2729,7 +2732,24 @@ function checkedTimestampTicks(
     ticks = value;
   } else if (typeof value === "number" && Number.isInteger(value)) {
     ticks = millisToTimestampUnit(value, type.unit);
-  } else {
+  } else if (
+    typeof value === "number" &&
+    type.unit === TimeUnit.MICROSECOND &&
+    Math.abs(value) < 2 ** 42
+  ) {
+    // Arrow reads microseconds as either ticks / 1000 or split integer and
+    // remainder division (Arrow 17+), so `value * 1000` can miss the integer
+    // by a rounding step. Below 2^42 ms (about the years 1830 to 2109)
+    // doubles are less than half a microsecond apart, so only one tick matches.
+    const rounded = Math.round(value * 1_000);
+    if (
+      rounded / 1_000 === value ||
+      Math.trunc(rounded / 1_000) + (rounded % 1_000) / 1_000 === value
+    ) {
+      ticks = BigInt(rounded);
+    }
+  }
+  if (ticks === undefined) {
     // Arrow converts fractional milliseconds. Only its microsecond and
     // nanosecond conversions can overflow for a finite fractional number.
     if (typeof value === "number" && Number.isFinite(value)) {
