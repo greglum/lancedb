@@ -390,6 +390,59 @@ def test_unnamed_wide_multivector_follows_target(operation, source):
         ), policy
 
 
+@pytest.mark.parametrize("operation", OPERATIONS)
+@pytest.mark.parametrize("source", ["inferred", "explicit_arrow", "explicit_python"])
+def test_narrow_unnamed_multivector_honors_policies(operation, source):
+    """Typed narrow multivectors match Rust even without a vector-like name."""
+    keypoints_type = pa.list_(pa.list_(pa.float32(), 3))
+    schema = pa.schema(
+        [pa.field("id", pa.int64()), pa.field("keypoints", keypoints_type)]
+    )
+    rows_py = [
+        {"id": 0, "keypoints": [[1.0, float("nan"), 3.0]]},
+        {"id": 1, "keypoints": [[4.0, 5.0, 6.0]]},
+    ]
+    data = pa.table(
+        {
+            "id": pa.array([0, 1], pa.int64()),
+            "keypoints": pa.array(
+                [row["keypoints"] for row in rows_py],
+                keypoints_type,
+            ),
+        }
+    )
+
+    def write(**kwargs):
+        if source == "explicit_arrow":
+            return _write_with_schema(operation, schema, data, **kwargs)
+        if source == "explicit_python":
+            return _write_with_schema(operation, schema, rows_py, **kwargs)
+        db = lancedb.connect("memory://")
+        if operation == "create_table":
+            return db.create_table("t", data, **kwargs)
+        table = db.create_table("t", data.slice(1, 1))
+        if operation == "add":
+            table.add(data.slice(0, 1), **kwargs)
+        else:
+            table.merge_insert("id").when_not_matched_insert_all().execute(
+                data.slice(0, 1), **kwargs
+            )
+        return table
+
+    with pytest.raises(BAD_VECTOR_ERROR):
+        write()
+    expected = {
+        "drop": {1: [[4.0, 5.0, 6.0]]},
+        "fill": {0: [[1.0, 9.0, 3.0]], 1: [[4.0, 5.0, 6.0]]},
+        "null": {0: None, 1: [[4.0, 5.0, 6.0]]},
+    }
+    for policy, rows in expected.items():
+        table = write(on_bad_vectors=policy, fill_value=9.0)
+        assert {
+            row["id"]: row["keypoints"] for row in table.to_arrow().to_pylist()
+        } == rows, policy
+
+
 def test_sliced_multivector_batch():
     """Batches can start at a non-zero offset into their arrays."""
     data = _data().slice(1)

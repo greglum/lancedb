@@ -11188,14 +11188,9 @@ def _find_vector_columns(
         for field in reader_schema:
             vector_type = _multivector_vector_type(field.type)
             if vector_type is not None:
-                if (
-                    field.name in embedding_function_columns
-                    or _name_suggests_vector_column(field.name)
-                    or vector_type.list_size >= 10
-                ):
-                    vector_columns.append(
-                        _multivector_column(field.name, vector_type, None)
-                    )
+                vector_columns.append(
+                    _multivector_column(field.name, vector_type, None)
+                )
                 continue
             # Rank-1 fixed-shape tensors are stored as fixed-size lists.
             field_type = _unwrap_rank1_tensor_type(field.type)
@@ -11255,14 +11250,9 @@ def _find_vector_columns(
         if vector_type is not None:
             # Classify by the target type: input lists can still be inferred as
             # list<list<double>> or list<null>, or have another inner width.
-            if (
-                field.name in embedding_function_columns
-                or _name_suggests_vector_column(field.name)
-                or vector_type.list_size >= 10
-            ):
-                vector_columns.append(
-                    _multivector_column(field.name, vector_type, vector_type.value_type)
-                )
+            vector_columns.append(
+                _multivector_column(field.name, vector_type, vector_type.value_type)
+            )
             continue
         # Rank-1 fixed-shape tensors are stored as fixed-size lists.
         field_type = _unwrap_rank1_tensor_type(field.type)
